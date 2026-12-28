@@ -290,6 +290,11 @@ by name, so promotion is the only step that makes a new model "real."
 | `public-labeling/export_annotated.py` | v2's boxes + human corrections, color-coded by verdict. |
 | `public-labeling/annotate_model.py` | Any model's boxes on the same frames, grouped by v2's verdict. |
 | `public-labeling/export_dataset.py` | Labeled Supabase rows → YOLO dataset. |
+| `public-labeling/labeling-ui/src/Water.jsx` | The `/water` page: tag a frame as water visible / partly visible / no water (buttons + keys). |
+| `public-labeling/select_water_sample.py` | Picks the 10-minute-spaced frames into `water_sample`. Re-run after new clips. |
+| `public-labeling/export_water_datasets.py` | Water tags + otter labels → per-pool YOLO datasets (`dataset_water/`), same time-block split. |
+| `public-labeling/check_split_leak.py` | Confirms no water validation block was v4 training data. |
+| `preliminary-model/compare_water.py` | Scores models on every pool; writes `runs/water_compare.csv`. |
 | `public-labeling/upload_frames.py` | Resumable bulk upload to Supabase Storage. |
 | `public-labeling/upload_to_db.py` | Register uploaded frames in `images`. |
 
@@ -322,6 +327,13 @@ object metadata.
 
 `labeled_by` distinguishes a person's email from `"auto"` (pipeline pre-fill) and
 `"admin"` (a correction).
+
+| Table | Columns that matter |
+|---|---|
+| `water_tags` | `image_id` (unique), `user_id`, `tagged_by`, `visibility` (`visible`/`partial`/`none`), `duration_ms` |
+| `water_sample` | `image_id`, `frame_time` — the 10-minute-spaced frames volunteers may tag (`select_water_sample.py`) |
+
+Water tags are independent of `labels`/`is_labeled`; see `docs/WATER_VISIBILITY_PLAN.md`.
 
 ### Supabase — evaluation
 | Table | Columns that matter |

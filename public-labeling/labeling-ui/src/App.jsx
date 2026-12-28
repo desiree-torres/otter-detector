@@ -1,28 +1,17 @@
 import { useEffect, useState, useRef } from "react";
 import { Stage, Layer, Image, Rect } from "react-konva";
 import { supabase, api, frameUrl } from "./supabase";
-import Auth from "./Auth";
+import SessionGate from "./SessionGate";
 import Progress from "./Progress";
 import "./App.css";
 
 // Session gate: signed out -> Auth, signed in -> Labeler.
 export default function App() {
-  const [session, setSession] = useState(undefined); // undefined = still checking
-  const [recovering, setRecovering] = useState(false);
-
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
-      if (event === "PASSWORD_RECOVERY") setRecovering(true);
-      setSession(s);
-    });
-    return () => sub.subscription.unsubscribe();
-  }, []);
-
-  if (session === undefined) return <p className="loading">Loading…</p>;
-  if (recovering) return <Auth initialMode="reset" onDone={() => setRecovering(false)} />;
-  if (!session) return <Auth />;
-  return <Labeler key={session.user.id} />;
+  return (
+    <SessionGate>
+      <Labeler />
+    </SessionGate>
+  );
 }
 
 function Labeler() {
@@ -214,6 +203,7 @@ function Labeler() {
           <span>{me ? me.labels : "–"}</span> labeled
           {me && <> · <span>{me.hours}</span> hrs</>}
         </button>
+        <a className="btn-about" href="/water" title="Tag how much water is visible">Water tagging</a>
         <a className="btn-about" href="/showcase/" title="How the otter detector works">About</a>
         <button className="btn-logout" onClick={() => supabase.auth.signOut()}>Log out</button>
       </div>

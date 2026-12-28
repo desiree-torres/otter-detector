@@ -1,0 +1,69 @@
+.water-count {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.water-count b { color: var(--ink); }
+
+.water-buttons {
+  width: 100%;
+  max-width: 1200px;
+  display: flex;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.water-btn {
+  flex: 1;
+  min-height: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 12px;
+  border: 2px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.08s, background 0.08s;
+}
+.water-btn kbd,
+.water-undo kbd {
+  font: 12px ui-monospace, monospace;
+  color: var(--muted);
+}
+.water-btn:disabled { opacity: 0.6; cursor: default; }
+.water-visible { border-color: #38bdf8; }
+.water-partial { border-color: #facc15; }
+.water-none { border-color: #94a3b8; }
+.water-visible.chosen { background: #0369a1; }
+.water-partial.chosen { background: #a16207; }
+.water-none.chosen { background: #475569; }
+.water-btn.chosen { transform: scale(0.97); }
+
+.water-meta {
+  width: 100%;
+  max-width: 1200px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 10px;
+}
+.water-undo { min-height: 40px; padding: 6px 16px; }
+.water-help,
+.water-stats {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 6px 0 0;
+  text-align: center;
+}
+
+@media (max-width: 600px) {
+  .water-buttons { flex-direction: column; }
+  .water-btn { min-height: 56px; flex-direction: row; justify-content: space-between; padding: 0 20px; }
+  .water-help { display: none; } /* no keyboard on a phone */
+  .water-meta { justify-content: center; }
+}

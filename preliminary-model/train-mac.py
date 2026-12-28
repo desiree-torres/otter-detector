@@ -6,6 +6,7 @@ split by 10-minute time block, so validation scores are honest and comparable to
 
 Run from the project root (otter-detector/):
   python preliminary-model/train-mac.py                                  # yolo26s from scratch -> runs/detect/v4
+  python preliminary-model/train-mac.py --data public-labeling/dataset_water/visible/data.yaml --model yolo26n.pt --name water-visible --seed 0
   python preliminary-model/train-mac.py --model models/otter_v3.pt --name v4n --batch 16
                                                                          # fine-tune v3 (nano) -> runs/detect/v4n
 Best weights: runs/detect/<name>/weights/best.pt
@@ -34,13 +35,17 @@ ap.add_argument("--model", default="yolo26s.pt", help="starting weights (yolo26s
 ap.add_argument("--name", default="v4", help="run folder under runs/detect/")
 ap.add_argument("--batch", type=int, default=8, help="16 used ~15 GB with yolo26s and swapped on an 18 GB Mac")
 ap.add_argument("--epochs", type=int, default=80)
+ap.add_argument("--data", default=str(DATA), help="dataset data.yaml (default: public-labeling/dataset_v4)")
+ap.add_argument("--seed", type=int, default=0, help="random seed; also turns on deterministic training")
 args = ap.parse_args()
 
 start = Path(args.model)
 model = YOLO(str(ROOT / start) if (ROOT / start).exists() else args.model)
 
 model.train(
-    data=str(DATA),
+    data=str(Path(args.data).resolve()),
+    seed=args.seed,
+    deterministic=True,
     device="mps",       # Apple Silicon GPU
     imgsz=864,          # frames are 854x480: train at native resolution instead of shrinking to 640
     batch=args.batch,

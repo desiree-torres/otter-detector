@@ -5,3 +5,4 @@ supabase
 python-dotenv
 fastapi
 uvicorn
+albumentations==2.0.8       # used by preliminary-model/train-mac.py

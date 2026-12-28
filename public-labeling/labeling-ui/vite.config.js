@@ -6,5 +6,6 @@ export default defineConfig({
   plugins: [react()],
   server: {
     historyApiFallback: true,
+    proxy: { '/api': 'http://127.0.0.1:8000' },   // dev only: FastAPI backend
   },
 })

@@ -3,11 +3,12 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.jsx'
 import Admin from './Admin.jsx'
+import Water from './Water.jsx'
 
-const isAdmin = window.location.pathname === '/admin'
+const path = window.location.pathname.replace(/\/+$/, '')
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    {isAdmin ? <Admin /> : <App />}
+    {path === '/admin' ? <Admin /> : path === '/water' ? <Water /> : <App />}
   </StrictMode>,
 )

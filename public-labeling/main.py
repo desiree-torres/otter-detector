@@ -56,10 +56,12 @@ def require_user(credentials: HTTPAuthorizationCredentials = Depends(_bearer)):
 # Service hours are earned by pictures labeled, not time on the site:
 # every 350 pictures counts as 1 hour (partial hours count, e.g. 175 = 0.5).
 PICTURES_PER_HOUR = 350
+# A water tag takes about a second, so it earns hours at its own rate.
+WATER_TAGS_PER_HOUR = 700    # decided by the project owner
 
 
-def _hours(labels) -> float:
-    return round((labels or 0) / PICTURES_PER_HOUR, 2)
+def _hours(labels, water_tags=0) -> float:
+    return round((labels or 0) / PICTURES_PER_HOUR + (water_tags or 0) / WATER_TAGS_PER_HOUR, 2)
 
 
 def _public_name(full_name: str) -> str:
@@ -130,6 +132,14 @@ def get_me(user=Depends(require_user)):
         .eq("user_id", user.id).gte("created_at", start_of_day.isoformat()).execute().count
     ) or 0
 
+    water_tags = (
+        supabase.table("water_tags").select("id", count="exact").eq("user_id", user.id).limit(1).execute().count
+    ) or 0
+    water_today = (
+        supabase.table("water_tags").select("id", count="exact")
+        .eq("user_id", user.id).gte("created_at", start_of_day.isoformat()).limit(1).execute().count
+    ) or 0
+
     labels = t.get("labels") or 0
     rank = None
     if labels:
@@ -147,7 +157,9 @@ def get_me(user=Depends(require_user)):
         "labels": labels,
         "labels_today": today,
         "labels_with_otters": t.get("labels_with_otters") or 0,
-        "hours": _hours(labels),
+        "water_tags": water_tags,
+        "water_tags_today": water_today,
+        "hours": _hours(labels, water_tags),
         "rank": rank,
         "first_label_at": t.get("first_label_at"),
         "last_label_at": t.get("last_label_at"),
@@ -295,7 +307,8 @@ def get_overview(days: int = 14, _=Depends(require_admin)):
         "percent_complete": round(labeled / total * 100, 1) if total else 0,
         "volunteers": len(vols),
         "active_7d": sum(1 for v in vols if v["last_label_at"] and datetime.fromisoformat(v["last_label_at"]) >= week_ago),
-        "hours": round(sum(_hours(v["labels"]) for v in vols), 2),
+        "hours": round(sum(_hours(v["labels"]) for v in vols)
+                       + sum(_water_counts_by_user().values()) / WATER_TAGS_PER_HOUR, 2),
         "per_day": [{"date": d.isoformat(), "labels": n} for d, n in per_day.items()],
     }
 
@@ -304,9 +317,11 @@ def get_overview(days: int = 14, _=Depends(require_admin)):
 def get_volunteers(_=Depends(require_admin)):
     """Every volunteer with their totals — the source for community-service sign-off."""
     rows = supabase.table("volunteer_totals").select("*").order("labels", desc=True).execute().data
+    water = _water_counts_by_user()
     for r in rows:
         r.pop("active_ms", None)
-        r["hours"] = _hours(r.get("labels"))
+        r["water_tags"] = water.get(r["user_id"], 0)
+        r["hours"] = _hours(r.get("labels"), r["water_tags"])
     return rows
 
 
@@ -369,6 +384,143 @@ def save_locations(label_id: str, payload: dict, _=Depends(require_admin)):
             box.pop("locations", None)
     supabase.table("labels").update({"boxes": boxes}).eq("id", label_id).execute()
     return {"message": "Locations saved!"}
+
+
+# ── Water-visibility tagging (see db/water_schema.sql) ──────────────────────────
+# Kept in its own table so tagging never touches images.is_labeled, the labels
+# table, or the otter-labeling queue.
+
+WATER_VALUES = ("visible", "partial", "none")
+UNDO_WINDOW = timedelta(minutes=10)
+
+
+def _fetch_all(table: str, cols: str):
+    """Page past PostgREST's 1000-row cap."""
+    rows, offset = [], 0
+    while True:
+        chunk = supabase.table(table).select(cols).order("id").range(offset, offset + 999).execute().data
+        rows += chunk
+        if len(chunk) < 1000:
+            return rows
+        offset += 1000
+
+
+def _water_counts_by_user() -> dict:
+    counts: dict = {}
+    for r in _fetch_all("water_tags", "id, user_id"):
+        if r["user_id"]:
+            counts[r["user_id"]] = counts.get(r["user_id"], 0) + 1
+    return counts
+
+
+def _water_stats(per_volunteer: bool = False) -> dict:
+    tags = _fetch_all("water_tags", "id, visibility, user_id, tagged_by, images(is_labeled)")
+    sample = supabase.table("water_sample").select("image_id", count="exact").limit(1).execute().count or 0
+    pools = {v: {"tagged": 0, "with_otter_labels": 0} for v in WATER_VALUES}
+    by_user: dict = {}
+    for t in tags:
+        pool = pools[t["visibility"]]
+        pool["tagged"] += 1
+        if (t.get("images") or {}).get("is_labeled"):
+            pool["with_otter_labels"] += 1
+        by_user[t["user_id"]] = by_user.get(t["user_id"], 0) + 1
+    out = {
+        "sample": sample,
+        "tagged": len(tags),
+        "untagged": max(sample - len(tags), 0),
+        "pools": pools,
+    }
+    if per_volunteer:
+        profs = {p["id"]: p for p in supabase.table("profiles").select("id, full_name, email").execute().data}
+        out["volunteers"] = sorted(
+            ({"user_id": u, "name": (profs.get(u) or {}).get("full_name") or (profs.get(u) or {}).get("email") or "Admin / unknown",
+              "water_tags": n} for u, n in by_user.items()),
+            key=lambda v: -v["water_tags"],
+        )
+    return out
+
+
+def _is_unique_violation(err: Exception) -> bool:
+    return getattr(err, "code", None) == "23505" or "duplicate key" in str(err).lower()
+
+
+@router.get("/water/next")
+def water_next(exclude: str = "", user=Depends(require_user)):
+    """A random pick from the next 50 untagged sampled frames (same anti-collision
+    trick as /next-image). `exclude` is comma-separated ids so prefetching never
+    returns the frame already on screen."""
+    skip = {x for x in exclude.split(",") if x}
+    rows = supabase.rpc("next_untagged_water_images", {"n": 50 + len(skip)}).execute().data or []
+    rows = [r for r in rows if r["id"] not in skip][:50]
+    if not rows:
+        return {"message": "All frames tagged!"}
+    return random.choice(rows)
+
+
+@router.post("/water/tag")
+def water_tag(payload: dict, user=Depends(require_user)):
+    visibility = payload.get("visibility")
+    if visibility not in WATER_VALUES:
+        raise HTTPException(status_code=400, detail=f"visibility must be one of {', '.join(WATER_VALUES)}")
+    image_id = payload.get("image_id")
+    if not image_id:
+        raise HTTPException(status_code=400, detail="image_id is required")
+    duration_ms = payload.get("duration_ms")
+    duration_ms = max(0, int(duration_ms)) if isinstance(duration_ms, (int, float)) else None
+    try:
+        supabase.table("water_tags").insert({
+            "image_id": image_id,
+            "user_id": user.id,
+            "tagged_by": user.email,
+            "visibility": visibility,
+            "duration_ms": duration_ms,
+        }).execute()
+    except Exception as e:  # noqa: BLE001
+        if _is_unique_violation(e):
+            raise HTTPException(status_code=409, detail="Someone already tagged this frame")
+        raise
+    return {"message": "Tag saved!"}
+
+
+@router.delete("/water/tag/{image_id}")
+def water_untag(image_id: str, user=Depends(require_user)):
+    """Undo: only your own tag, only within 10 minutes."""
+    rows = supabase.table("water_tags").select("id, user_id, created_at").eq("image_id", image_id).limit(1).execute().data
+    if not rows:
+        raise HTTPException(status_code=404, detail="No tag to undo")
+    tag = rows[0]
+    age = datetime.now(PACIFIC) - datetime.fromisoformat(tag["created_at"])
+    if tag["user_id"] != user.id or age > UNDO_WINDOW:
+        raise HTTPException(status_code=403, detail="Too late to undo")
+    supabase.table("water_tags").delete().eq("id", tag["id"]).execute()
+    return {"message": "Tag removed"}
+
+
+@router.get("/water/stats")
+def water_stats(user=Depends(require_user)):
+    return _water_stats()
+
+
+@router.get("/admin/water/stats")
+def admin_water_stats(_=Depends(require_admin)):
+    return _water_stats(per_volunteer=True)
+
+
+@router.put("/admin/water/{image_id}")
+def admin_water_set(image_id: str, payload: dict, _=Depends(require_admin)):
+    """Correct a tag. Keeps the original volunteer's credit (user_id), like label corrections."""
+    visibility = payload.get("visibility")
+    if visibility not in WATER_VALUES:
+        raise HTTPException(status_code=400, detail=f"visibility must be one of {', '.join(WATER_VALUES)}")
+    updated = (
+        supabase.table("water_tags").update({"visibility": visibility, "tagged_by": "admin"})
+        .eq("image_id", image_id).execute()
+    )
+    if not updated.data:
+        supabase.table("water_tags").insert({
+            "image_id": image_id, "tagged_by": "admin", "visibility": visibility,
+        }).execute()
+    return {"message": "Tag updated!"}
 
 
 # ── Model evaluation (see db/eval_schema.sql + review.html) ──────────────────────

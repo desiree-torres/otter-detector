@@ -491,7 +491,7 @@ function Photos({ volunteers, userFilter, setUserFilter, onChanged }) {
 function downloadCsv(rows) {
   const cols = [
     ["full_name", "Name"], ["email", "Email"], ["organization", "Organization"],
-    ["labels", "Images labeled"], ["labels_with_otters", "With otters"], ["hours", "Hours"],
+    ["labels", "Images labeled"], ["labels_with_otters", "With otters"], ["water_tags", "Water tags"], ["hours", "Hours"],
     ["first_label_at", "First label"], ["last_label_at", "Last label"], ["joined_at", "Joined"],
   ];
   const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -544,6 +544,7 @@ function Volunteers({ rows, onOpen }) {
               {showOrg && <th>Organization</th>}
               {th("labels", "Labeled", "num")}
               {th("labels_with_otters", "With otters", "num")}
+              {th("water_tags", "Water tags", "num")}
               {th("hours", "Hours", "num")}
               <th>Joined</th>
               {th("recent", "Last active")}
@@ -551,13 +552,14 @@ function Volunteers({ rows, onOpen }) {
             </tr>
           </thead>
           <tbody>
-            {shown.length === 0 && <tr><td colSpan={8} className="muted">No volunteers match.</td></tr>}
+            {shown.length === 0 && <tr><td colSpan={9} className="muted">No volunteers match.</td></tr>}
             {shown.map((r) => (
               <tr key={r.user_id} onClick={() => onOpen(r)}>
                 <td><div className="who"><b>{r.full_name || "—"}</b><small>{r.email}</small></div></td>
                 {showOrg && <td>{r.organization}</td>}
                 <td className="num">{r.labels}</td>
                 <td className="num">{r.labels_with_otters}</td>
+                <td className="num">{r.water_tags}</td>
                 <td className="num">{r.hours}</td>
                 <td>{fmtDate(r.joined_at)}</td>
                 <td>{r.last_label_at ? timeAgo(r.last_label_at) : <span className="muted">never</span>}</td>
@@ -567,7 +569,7 @@ function Volunteers({ rows, onOpen }) {
           </tbody>
         </table>
       </div>
-      <p className="muted footnote">Hours = images labeled ÷ 350 (every 350 pictures counts as 1 hour; partial hours count).</p>
+      <p className="muted footnote">Hours = images labeled ÷ 350 + water tags ÷ 700 (partial hours count).</p>
     </div>
   );
 }

@@ -114,74 +114,90 @@ def fetch_all(sb, table, cols, **eq):
         start += 1000
 
 
-def main():
-    ap = argparse.ArgumentParser(description="Labeled Supabase frames -> leak-free YOLO dataset")
-    ap.add_argument("--out", default="dataset_v3", help="output dir (relative to public-labeling/)")
-    ap.add_argument("--val-frac", type=float, default=0.2, help="share of time blocks sent to valid")
-    ap.add_argument("--workers", type=int, default=16)
-    args = ap.parse_args()
-
-    env = dotenv_values(LABEL_ENV)
-    url, key = env.get("SUPABASE_URL"), env.get("SUPABASE_SERVICE_KEY")
-    if not url or not key:
-        sys.exit(f"SUPABASE_URL and SUPABASE_SERVICE_KEY must be set in {LABEL_ENV}")
-    sb = create_client(url, key)
-
-    out = HERE / args.out
+def check_empty(out: Path):
     stale = [p for p in (out / "train" / "images", out / "valid" / "images") if p.exists() and any(p.iterdir())]
     if stale:
         sys.exit(f"{out} already has images — pick a new --out or delete it first, "
                  "so frames from an old export can't mix in.")
 
+
+def fetch_labeled(sb):
+    """-> (images {id: row}, latest {image_id: boxes}) for every labeled frame."""
     print("Fetching labeled frames...")
-    images = {r["id"]: r for r in fetch_all(sb, "images", "id, storage_path", is_labeled=True)}
+    images = {r["id"]: r for r in fetch_all(sb, "images", "id, storage_path, filename", is_labeled=True)}
     labels = fetch_all(sb, "labels", "image_id, boxes, created_at")
     latest = {}
     for lab in sorted(labels, key=lambda r: r["created_at"]):   # admin corrections win
         if lab["image_id"] in images:
             latest[lab["image_id"]] = lab["boxes"] or []
     print(f"  {len(latest)} labeled frames")
-    if not latest:
-        sys.exit("Nothing to export.")
+    return images, latest
 
+
+def build_rows(images, latest, val_frac, allowed_ids=None):
+    """One row per frame to export, with its time block and split.
+    allowed_ids (a set of image ids) restricts the export; None means every labeled frame.
+    Frames listed in excluded_frames.txt (night-mode frames) are always skipped."""
     excluded = excluded_frames()
-    rows = []
+    rows, skipped = [], 0
     for img_id, boxes in latest.items():
+        if allowed_ids is not None and img_id not in allowed_ids:
+            continue
         path = images[img_id]["storage_path"]
         if path in excluded:
+            skipped += 1
             continue
         clip = path.split("/")[0]
         block = block_of(clip)
-        rows.append({"path": path, "clip": clip, "block": block,
-                     "split": split_of(block, args.val_frac), "boxes": boxes})
-    if excluded:
-        print(f"  skipped {len(latest) - len(rows)} frames listed in {EXCLUDED_FILE.name}")
+        rows.append({"image_id": img_id, "path": path, "clip": clip, "block": block,
+                     "split": split_of(block, val_frac), "boxes": boxes})
+    if skipped:
+        print(f"  skipped {skipped} frames listed in {EXCLUDED_FILE.name}")
+    return rows
 
+
+def export_rows(rows, out: Path, url: str, workers: int, cache: Path | None = None):
+    """Download the frames and write the YOLO dataset under `out`.
+    cache: optional dir that keeps raw downloads so several datasets can reuse them.
+    Returns the rows that were written (each gains n_boxes)."""
     for split in ("train", "valid"):
         (out / split / "images").mkdir(parents=True, exist_ok=True)
         (out / split / "labels").mkdir(parents=True, exist_ok=True)
+    if cache:
+        cache.mkdir(parents=True, exist_ok=True)
 
     session = requests.Session()
 
-    def write(row):
+    def download(row):
+        name = Path(row["path"]).name
+        if cache and (cache / name).exists():
+            return (cache / name).read_bytes(), None
         for attempt in range(8):   # Supabase answers 429 when downloads come too fast: back off and retry
             r = session.get(f"{url}/storage/v1/object/public/{FRAMES_BUCKET}/{row['path']}", timeout=60)
             if r.status_code not in (429, 502, 503, 504):
                 break
             time.sleep(min(2 ** attempt, 30))
         if r.status_code != 200:
-            return f"SKIP {row['path']} ({r.status_code})"
-        img_w, img_h = Image.open(io.BytesIO(r.content)).size
+            return None, f"SKIP {row['path']} ({r.status_code})"
+        if cache:
+            (cache / name).write_bytes(r.content)
+        return r.content, None
+
+    def write(row):
+        content, err = download(row)
+        if err:
+            return err
+        img_w, img_h = Image.open(io.BytesIO(content)).size
         name = Path(row["path"]).name   # otters-...-HHMM_00012.jpg keeps the clip in the name
         d = out / row["split"]
-        (d / "images" / name).write_bytes(r.content)
+        (d / "images" / name).write_bytes(content)
         lines = [ln for ln in (to_yolo(b, img_w, img_h) for b in row["boxes"]) if ln]
         (d / "labels" / f"{Path(name).stem}.txt").write_text("\n".join(lines))
         row["n_boxes"] = len(lines)
         return None
 
-    print(f"Downloading {len(rows)} frames...")
-    with ThreadPoolExecutor(args.workers) as pool:
+    print(f"Downloading {len(rows)} frames to {out.name}...")
+    with ThreadPoolExecutor(workers) as pool:
         for i, err in enumerate(pool.map(write, rows), 1):
             if err:
                 print(" ", err)
@@ -199,8 +215,11 @@ def main():
         f"path: {out.resolve()}\ntrain: train/images\nval: valid/images\n\n"
         "nc: 1\nnames: ['Southern Sea Otter']\n"
     )
+    return rows
 
-    # --- summary: the numbers that say whether this split is usable ---
+
+def summarize(rows):
+    """Per-split totals: the numbers that say whether a split is usable."""
     s = defaultdict(lambda: defaultdict(int))
     for r in rows:
         t = s[r["split"]]
@@ -209,6 +228,10 @@ def main():
         t["boxes"] += r["n_boxes"]
         t.setdefault("clips", set()).add(r["clip"])
         t.setdefault("blocks", set()).add(r["block"])
+    return s
+
+
+def print_summary(s):
     print()
     for split in ("train", "valid"):
         t = s[split]
@@ -216,6 +239,30 @@ def main():
               f"{t['empty'] / max(t['frames'], 1):4.0%} empty  "
               f"{len(t.get('clips', ()))} clips  {len(t.get('blocks', ()))} blocks")
     print("valid blocks:", ", ".join(sorted(s["valid"].get("blocks", ()))))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Labeled Supabase frames -> leak-free YOLO dataset")
+    ap.add_argument("--out", default="dataset_v3", help="output dir (relative to public-labeling/)")
+    ap.add_argument("--val-frac", type=float, default=0.2, help="share of time blocks sent to valid")
+    ap.add_argument("--workers", type=int, default=16)
+    args = ap.parse_args()
+
+    env = dotenv_values(LABEL_ENV)
+    url, key = env.get("SUPABASE_URL"), env.get("SUPABASE_SERVICE_KEY")
+    if not url or not key:
+        sys.exit(f"SUPABASE_URL and SUPABASE_SERVICE_KEY must be set in {LABEL_ENV}")
+    sb = create_client(url, key)
+
+    out = HERE / args.out
+    check_empty(out)
+
+    images, latest = fetch_labeled(sb)
+    if not latest:
+        sys.exit("Nothing to export.")
+    rows = export_rows(build_rows(images, latest, args.val_frac), out, url, args.workers)
+
+    print_summary(summarize(rows))
     print(f"\nDataset: {out.resolve()}")
     print("Train v3 (fine-tune from v2), from public-labeling/:")
     print(f"  ../.venv/bin/yolo detect train model=../models/otter_v2.pt data={out.resolve() / 'data.yaml'} "

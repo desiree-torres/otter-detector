@@ -216,6 +216,27 @@ background sample. A fine-tune command is printed at the end, but it hardcodes
 `otter_v1.pt` as the starting model — change it to whatever you're actually
 fine-tuning from.
 
+## Water-visibility tagging
+
+Volunteers sort frames (at least 10 minutes apart in recording time) into
+**Water visible**, **Partly visible** or **No water**, so one otter detector can be
+trained and scored per pool. Full plan: `docs/WATER_VISIBILITY_PLAN.md`.
+
+- **Page:** `/water` (signed-in volunteers; linked from the labeler's header). Click a button or press
+  `1`/`W` visible, `2`/`P` partly, `3`/`N` none, `Z`/Backspace to undo the last tag (within 10 minutes).
+- **Setup:** run `db/water_schema.sql` in the Supabase SQL Editor (needs `db/add_priority.sql` first), then
+  `../.venv/bin/python select_water_sample.py [--dry-run]` to choose the frames. Re-run the sampler after new
+  clips are cut; it only adds frames. Spacing test: `../.venv/bin/python -m unittest select_water_sample`.
+- **Tables:** `water_tags` (one per frame) and `water_sample`. Tagging never touches `images.is_labeled`,
+  `labels`, or the otter queue.
+- **Hours:** 700 tags = 1 hour (box labels stay 350 per hour); `/api/me` also returns `water_tags` and `water_tags_today`.
+- **API:** `GET /api/water/next?exclude=id,id`, `POST /api/water/tag`, `DELETE /api/water/tag/{image_id}`,
+  `GET /api/water/stats`; admin: `GET /api/admin/water/stats`, `PUT /api/admin/water/{image_id}`.
+- **Datasets:** `../.venv/bin/python export_water_datasets.py` writes `dataset_water/{visible,partial,none,all}/`
+  plus `summary.json` (options: `--spread-minutes`, `--equalize/--no-equalize`, `--min-frames`) and prints the
+  training commands. Check for split leakage against v4 with `check_split_leak.py dataset_water dataset_v4`.
+  Score with `preliminary-model/compare_water.py`.
+
 ## Deploying
 
 `vercel.json` builds `labeling-ui` with Vite and serves `main.py` through
