@@ -109,6 +109,10 @@ and `--sort-into sorted` also copies the frames into one folder per combination.
   blocks to train or validation. Blocks in `public-labeling/val_blocks.txt` stay
   in validation forever, so scores stay comparable across versions; never remove
   a line from it.
+- **Never train on the test set.** `public-labeling/test_frames.txt` is a frozen
+  list of frames from days no model has trained on; the exporter keeps those whole
+  days out of training. Tune on validation, and run the test set once per finished
+  model. `test_set.py` shows labeling progress.
 - **Daylight only.** The cam switches to a gray night mode about 20 minutes after
   sunset, and those frames make poor training data. Gray frames that volunteers
   already labeled are kept for their service-hour credit but listed in

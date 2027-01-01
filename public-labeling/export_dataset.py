@@ -14,8 +14,12 @@ How a block is assigned:
   their name. Either way a block's side never changes when new labels arrive. The validation set grows but never reshuffles, which keeps
   scores comparable between models and across learning-curve runs.
 
+The test set:
+  Frames in test_frames.txt go to <out>/test, and nothing else filmed on those
+  days is exported. See test_set.py.
+
 Output:
-  <out>/train/{images,labels}  <out>/valid/{images,labels}
+  <out>/{train,valid,test}/{images,labels}
   <out>/data.yaml  <out>/split.csv   (one row per frame: path, clip, block, split, boxes)
 
 Run from public-labeling/:
@@ -69,11 +73,20 @@ PINNED_VAL = pinned_val_blocks()
 EXCLUDED_FILE = HERE / "excluded_frames.txt"   # night-mode (gray) frames kept for volunteer credit only
 
 
-def excluded_frames() -> set[str]:
-    if not EXCLUDED_FILE.exists():
+TEST_FILE = HERE / "test_frames.txt"   # frozen test set, managed by test_set.py
+
+
+def listed_frames(path: Path) -> set[str]:
+    if not path.exists():
         return set()
-    return {ln.strip() for ln in EXCLUDED_FILE.read_text().splitlines()
+    return {ln.strip() for ln in path.read_text().splitlines()
             if ln.strip() and not ln.startswith("#")}
+
+
+def day_of(path: str) -> str:
+    """'otters-2026-12-22-1137/otters-..._00001.jpg' -> '2026-12-22'."""
+    m = CLIP_RE.match(path)
+    return m.group(1) if m else ""
 
 
 def split_of(block: str, val_frac: float) -> str:
@@ -101,12 +114,10 @@ def to_yolo(box, img_w, img_h):
     return f"0 {cx:.6f} {cy:.6f} {(x1 - x0) / img_w:.6f} {(y1 - y0) / img_h:.6f}"
 
 
-def fetch_all(sb, table, cols, **eq):
+def fetch_all(q):
+    """Every row of a select query; PostgREST returns at most 1000 at a time."""
     out, start = [], 0
     while True:
-        q = sb.table(table).select(cols)
-        for k, v in eq.items():
-            q = q.eq(k, v)
         page = q.range(start, start + 999).execute().data
         out += page
         if len(page) < 1000:
@@ -134,8 +145,9 @@ def main():
                  "so frames from an old export can't mix in.")
 
     print("Fetching labeled frames...")
-    images = {r["id"]: r for r in fetch_all(sb, "images", "id, storage_path", is_labeled=True)}
-    labels = fetch_all(sb, "labels", "image_id, boxes, created_at")
+    images = {r["id"]: r for r in fetch_all(
+        sb.table("images").select("id, storage_path").eq("is_labeled", True).order("id"))}
+    labels = fetch_all(sb.table("labels").select("image_id, boxes, created_at").order("id"))
     latest = {}
     for lab in sorted(labels, key=lambda r: r["created_at"]):   # admin corrections win
         if lab["image_id"] in images:
@@ -144,20 +156,34 @@ def main():
     if not latest:
         sys.exit("Nothing to export.")
 
-    excluded = excluded_frames()
-    rows = []
+    excluded = listed_frames(EXCLUDED_FILE)
+    test = listed_frames(TEST_FILE)
+    test_days = {day_of(p) for p in test}
+    rows, n_excluded, n_test_day = [], 0, 0
     for img_id, boxes in latest.items():
         path = images[img_id]["storage_path"]
         if path in excluded:
+            n_excluded += 1
+            continue
+        if path not in test and day_of(path) in test_days:
+            n_test_day += 1   # same day as the test set: training on it would leak
             continue
         clip = path.split("/")[0]
         block = block_of(clip)
         rows.append({"path": path, "clip": clip, "block": block,
-                     "split": split_of(block, args.val_frac), "boxes": boxes})
+                     "split": "test" if path in test else split_of(block, args.val_frac),
+                     "boxes": boxes})
+    if n_test_day:
+        print(f"  skipped {n_test_day} frames filmed on test days but not in the test set")
+    if test:
+        n_test = sum(r["split"] == "test" for r in rows)
+        print(f"  test set: {n_test} of {len(test)} frames labeled"
+              + ("" if n_test == len(test) else "  <- INCOMPLETE, don't report scores on it yet"))
     if excluded:
-        print(f"  skipped {len(latest) - len(rows)} frames listed in {EXCLUDED_FILE.name}")
+        print(f"  skipped {n_excluded} frames listed in {EXCLUDED_FILE.name}")
 
-    for split in ("train", "valid"):
+    splits = ("train", "valid", "test") if any(r["split"] == "test" for r in rows) else ("train", "valid")
+    for split in splits:
         (out / split / "images").mkdir(parents=True, exist_ok=True)
         (out / split / "labels").mkdir(parents=True, exist_ok=True)
 
@@ -196,7 +222,8 @@ def main():
             w.writerow({k: r[k] for k in w.fieldnames})
 
     (out / "data.yaml").write_text(
-        f"path: {out.resolve()}\ntrain: train/images\nval: valid/images\n\n"
+        f"path: {out.resolve()}\ntrain: train/images\nval: valid/images\n"
+        + ("test: test/images\n" if "test" in splits else "") + "\n"
         "nc: 1\nnames: ['Southern Sea Otter']\n"
     )
 
@@ -210,7 +237,7 @@ def main():
         t.setdefault("clips", set()).add(r["clip"])
         t.setdefault("blocks", set()).add(r["block"])
     print()
-    for split in ("train", "valid"):
+    for split in splits:
         t = s[split]
         print(f"{split:5}  {t['frames']:5} frames  {t['boxes']:5} boxes  "
               f"{t['empty'] / max(t['frames'], 1):4.0%} empty  "
